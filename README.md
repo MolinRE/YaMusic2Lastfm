@@ -1,0 +1,85 @@
+# YaMusic2Lastfm
+
+Демон, который скробблит прослушивания **Яндекс.Музыки** (в том числе с **Яндекс Станции**
+и других устройств) в **Last.fm**.
+
+Работает без браузера и телефона: подписывается на внутренний протокол синхронизации
+плеера Яндекса **Ynison** и в реальном времени видит, что играет на любом устройстве
+аккаунта.
+
+> Почему не плагин для Chrome и не выгрузка истории — см. [`ARCHITECTURE.md`](ARCHITECTURE.md).
+
+## Возможности
+
+- 🎧 Скробблинг с любого устройства аккаунта, включая умную колонку.
+- ⏱ Корректные `timestamp` по правилам Last.fm (≥50% трека или 4 минуты, минимум 30 сек).
+- 🛰 «Now Playing» в Last.fm в реальном времени.
+- 🛡 Устойчивость 24/7: автопереподключение, ретраи.
+- 📲 **Telegram-бот**: уведомления о поломках и перевыпуск сессии Яндекса по команде.
+
+## Установка
+
+```bash
+git clone https://github.com/MolinRE/YaMusic2Lastfm
+cd YaMusic2Lastfm
+uv venv && source .venv/bin/activate
+uv pip install -e ".[dev]"
+cp .env.example .env   # заполнить ключи
+```
+
+## Настройка (один раз)
+
+1. **Last.fm API**: создай аккаунт на https://www.last.fm/api/account/create,
+   пропиши `LASTFM_API_KEY` и `LASTFM_API_SECRET` в `.env`.
+2. **Авторизация Last.fm**:
+   ```bash
+   ynison-scrobbler auth-lastfm
+   ```
+3. **Авторизация Яндекса** (Device Flow):
+   ```bash
+   ynison-scrobbler auth-yandex
+   ```
+4. **Telegram-бот**: создай бота у `@BotFather`, положи токен в `TELEGRAM_BOT_TOKEN`,
+   свой id — в `TELEGRAM_CHAT_ID` (узнать у `@userinfobot`).
+5. **Проверка**: включи музыку на колонке и выполни
+   ```bash
+   ynison-scrobbler probe
+   ```
+
+## Запуск
+
+```bash
+ynison-scrobbler run
+```
+
+Долгоживущий процесс: Docker или systemd (см. `deploy/`).
+
+## Команды Telegram-бота
+
+| Команда | Действие |
+|---|---|
+| `/status` | Что сейчас отслеживается / статус скробблинга |
+| `/reauth` | Перевыпустить сессию Яндекса (Device Flow прямо в чате) |
+| `/pause` | Приостановить скробблинг |
+| `/resume` | Возобновить скробблинг |
+
+## CLI
+
+```
+ynison-scrobbler auth-yandex   # Device Flow Яндекса
+ynison-scrobbler auth-lastfm   # desktop-auth Last.fm
+ynison-scrobbler probe         # что играет сейчас (проверка Ynison)
+ynison-scrobbler run           # демон
+ynison-scrobbler status        # краткий статус по локальным данным
+```
+
+## Разработка
+
+```bash
+.venv/bin/pytest -q
+.venv/bin/ruff check .
+```
+
+## Лицензия
+
+MIT

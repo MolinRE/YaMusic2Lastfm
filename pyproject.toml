@@ -1,0 +1,56 @@
+[project]
+name = "ynison-scrobbler"
+version = "0.1.0"
+description = "Scrobble Yandex Music (incl. Yandex Station) to Last.fm via the Ynison protocol"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Konstantin Komarov" }]
+dependencies = [
+    "httpx>=0.27",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "python-telegram-bot>=21.0",
+    "yandex-music[ynison]>=2.1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "respx>=0.21",
+    "ruff>=0.5",
+]
+
+[project.scripts]
+ynison-scrobbler = "ynison_scrobbler.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ynison_scrobbler"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC", "S", "RUF"]
+ignore = [
+    "S101",     # assert в тестах
+    "RUF001",   # кириллица в строках — проект русскоязычный
+    "RUF002",   # кириллица в докстрингах
+    "RUF003",   # кириллица в комментариях
+    "ASYNC109", # параметр timeout у async-функций
+    "S324",     # md5 обязателен протоколом Last.fm
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S105", "S106"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
