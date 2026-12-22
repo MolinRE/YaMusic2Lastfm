@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Annotated
 
 from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -40,7 +41,8 @@ class Settings(BaseSettings):
     scrobble_percent: int = 50
     long_track_cutoff_ms: int = 240_000
     skip_local_tracks: bool = True
-    devices_allowlist: list[str] = Field(default_factory=list)
+    # NoDecode: значение из .env — это CSV-строка, а не JSON (пустое значение допустимо).
+    devices_allowlist: Annotated[list[str], NoDecode] = Field(default_factory=list)
     scrobble_infinite: bool = True
 
     # History fallback (для Станции/Алисы, которых нет в Ynison) ------------
@@ -58,6 +60,14 @@ class Settings(BaseSettings):
     def _split_allowlist(cls, value: object) -> object:
         if isinstance(value, str):
             return [item.strip() for item in value.split(",") if item.strip()]
+        return value
+
+    @field_validator("telegram_chat_id", mode="before")
+    @classmethod
+    def _empty_chat_id_to_none(cls, value: object) -> object:
+        # В .env.example строка TELEGRAM_CHAT_ID= пуста -> трактуем как «не задан».
+        if isinstance(value, str) and not value.strip():
+            return None
         return value
 
     @field_validator("scrobble_percent")
