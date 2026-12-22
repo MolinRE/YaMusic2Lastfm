@@ -100,6 +100,38 @@ ynison-scrobbler probe --no-meta    # без REST-резолва исполни�
 > На сервере без доступа к Last.fm/Telegram (или локально) `probe` всё равно работает —
 > он ходит только в Яндекс.
 
+## Полезное на будущее
+
+Демон развёрнут на сервере как Docker-контейнер `ynison-scrobbler`
+(подробности — [`deploy/README.md`](deploy/README.md)).
+
+- **Обновить код на сервере** (пересоберёт образ и перезапустит контейнер):
+  ```bash
+  cd /root/apps/ya-music-2-lastfm && git pull && ./deploy/run.sh
+  ```
+- **Логи**:
+  ```bash
+  docker logs -f ynison-scrobbler
+  ```
+- **Диагностика внутри контейнера** (не меняет состояние):
+  ```bash
+  docker exec ynison-scrobbler ynison-scrobbler probe-history  # последние прослушивания
+  docker exec ynison-scrobbler ynison-scrobbler probe           # что играет сейчас (Ynison)
+  docker exec ynison-scrobbler ynison-scrobbler status          # наличие сессий/ключей
+  ```
+- **Секреты** живут только на сервере: `.env` и `data/yandex_session.json` (права 600; в git/образ не попадают).
+  - Записать/обновить ключи Last.fm и Telegram без эха и истории shell:
+    ```bash
+    ./deploy/set-secrets.sh
+    ```
+  - Перед первым запуском бота напиши ему `/start` в Telegram, иначе `TELEGRAM_CHAT_ID` даст `chat not found`.
+  - Перевыпустить сессию Яндекса: команда `/reauth` в Telegram-боте (Device Flow в чате) или
+    `ynison-scrobbler auth-yandex` в контейнере.
+  - Переавторизовать Last.fm (если протух `session_key`): `./deploy/auth-lastfm.sh` (интерактивно, на сервере).
+- **Чтение статистики Last.fm через API** (`user.getInfo`, `user.getRecentTracks`) теперь требует
+  активной подписки Last.fm Pro (`error 33`); запись (`track.scrobble`, `track.updateNowPlaying`)
+  работает без Pro и проверяется по логам контейнера.
+
 ## Разработка
 
 ```bash
