@@ -51,6 +51,11 @@ class Settings(BaseSettings):
     history_context_count: int = 50
     history_track_count: int = 10
 
+    # Защита от дублей: выключать нативный скробблинг Яндекс.Музыки в Last.fm
+    # (флаг lastFmScrobblingEnabled в /account/settings), иначе Яндекс шлёт
+    # свой скроббл на каждый трек параллельно с демоном.
+    disable_yandex_native_scrobbling: bool = True
+
     # Diagnostics ----------------------------------------------------------
     log_level: str = "info"
     healthcheck_interval_sec: int = 300

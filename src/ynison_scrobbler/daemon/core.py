@@ -25,6 +25,7 @@ from ..trackers.history import HistoryTracker
 from ..trackers.ledger import ScrobbleLedger
 from ..trackers.playback import NowPlaying, PlaybackTracker, Scrobble
 from ..util.logging import get_logger
+from ..yandex.account import AccountSettingsError, YandexAccountSettings
 from ..yandex.auth import TokenManager, TrackResolver, YandexAuthError
 from ..yandex.history import HistoryFetcher, HistoryFetchError
 from ..yandex.ynison_bridge import build_snapshot
@@ -56,6 +57,7 @@ class ScrobblerDaemon:
 
         # Fallback через историю (Станция/Алиса не участвуют в Ynison).
         self.history_fetcher = HistoryFetcher(lambda: self.tokens.access_token)
+        self.account_settings = YandexAccountSettings(lambda: self.tokens.access_token)
         self.history_tracker = HistoryTracker(settings)
         self.ledger = ScrobbleLedger(path=settings.db_path.with_suffix(".ledger.json"))
         self.ledger.load()
@@ -489,6 +491,34 @@ class ScrobblerDaemon:
             if events:
                 self._schedule_events(events)
 
+    async def _ensure_native_scrobbling_disabled(self) -> None:
+        """Выключить нативный скробблинг Яндекс.Музыки в Last.fm, если он включён.
+
+        Иначе Яндекс шлёт свой скроббл параллельно с демоном -> дубли на каждом треке.
+        """
+        if not self.settings.disable_yandex_native_scrobbling:
+            return
+        try:
+            was_enabled = await self.account_settings.disable_native_scrobbling()
+        except AccountSettingsError as exc:
+            log.warning("Не удалось проверить настройки скробблинга Яндекса: %s", exc)
+            if exc.status_code in (401, 403):
+                await self._notify_error(
+                    "yandex-settings-auth",
+                    "🔐 Яндекс отклонил токен при чтении настроек (сессия протухла). "
+                    "Выполни /reauth в этом чате.",
+                    cooldown_sec=0.0,
+                )
+            return
+        except Exception as exc:
+            log.warning("Ошибка проверки нативных настроек скробблинга: %s", exc)
+            return
+        if was_enabled:
+            await self.notify(
+                "⚠️ У Яндекс.Музыки был включён собственный скробблинг в Last.fm "
+                "(lastFmScrobblingEnabled) — это давало дубли. Я его отключил."
+            )
+
     async def _healthcheck_loop(self) -> None:
         interval = self.settings.healthcheck_interval_sec
         while not self._stop.is_set():
@@ -502,6 +532,9 @@ class ScrobblerDaemon:
                 await self._start_bot_if_configured()
                 if self.bot is not None:
                     await self.notify("✅ Telegram-бот подключился.")
+
+            # Периодически проверяем, что Яндекс не включил обратно свой скробблинг.
+            await self._ensure_native_scrobbling_disabled()
 
             idle = time.monotonic() - self._last_signal_at
             if idle > interval * 3 and not self._idle_notified:
@@ -517,6 +550,7 @@ class ScrobblerDaemon:
         self._last_signal_at = time.monotonic()
 
         await self._start_bot_if_configured()
+        await self._ensure_native_scrobbling_disabled()
         if not self.lastfm.session_key:
             await self.notify(
                 "⚠️ Last.fm session key не задан — скробблинг не заработает. "
