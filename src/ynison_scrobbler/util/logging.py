@@ -22,6 +22,10 @@ def setup_logging(level: str = "info") -> None:
         stream=sys.stdout,
         force=True,
     )
+    # httpx на INFO печатает каждый запрос — при опросе истории это шум.
+    logging.getLogger("httpx").setLevel(
+        logging.DEBUG if level.lower() == "debug" else logging.WARNING
+    )
 
 
 def get_logger(name: str) -> logging.Logger:

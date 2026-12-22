@@ -94,6 +94,53 @@ async def _probe(*, listen: int = 0, raw: bool = False, resolve_meta: bool = Tru
     )
 
 
+async def _probe_history(limit: int = 15) -> int:
+    """Показать последние прослушивания из /contexts (fallback для Станции)."""
+    from .yandex.auth import TokenManager, YandexAuthError
+    from .yandex.history import HistoryFetcher, HistoryFetchError
+
+    settings = load_settings()
+    store = SecretStore(settings.yandex_session_file)
+    try:
+        token = await TokenManager(settings, store).ensure_valid()
+    except YandexAuthError as exc:
+        print(f"Нет валидной сессии Яндекса: {exc}", file=sys.stderr)
+        return 1
+
+    fetcher = HistoryFetcher(lambda: token)
+    try:
+        events = await fetcher.fetch(
+            context_count=settings.history_context_count,
+            track_count=settings.history_track_count,
+        )
+    except HistoryFetchError as exc:
+        print(f"Ошибка получения истории: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        await fetcher.aclose()
+
+    if not events:
+        print("История пуста.")
+        return 0
+
+    from .yandex.auth import TrackResolver
+
+    resolver = TrackResolver(lambda: token)
+    print(f"Последние прослушивания ({min(limit, len(events))} из {len(events)}):")
+    for event in events[:limit]:
+        meta = await resolver.resolve(event.track_id, event.album_id)
+        title = f"{meta['artist']} — {meta['title']}" if meta else f"track {event.track_id}"
+        stamp = _fmt_ts(event.started_at)
+        print(f"  {stamp}  [{event.client}/{event.context}]  {title}")
+    return 0
+
+
+def _fmt_ts(ts: float) -> str:
+    import datetime
+
+    return datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M:%S")
+
+
 async def _run() -> int:
     from .daemon import ScrobblerDaemon
 
@@ -124,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ynison-scrobbler")
     parser.add_argument(
         "command",
-        choices=["auth-yandex", "auth-lastfm", "probe", "run", "status"],
+        choices=["auth-yandex", "auth-lastfm", "probe", "probe-history", "run", "status"],
         help="команда",
     )
     parser.add_argument(
@@ -156,6 +203,8 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(
             _probe(listen=args.listen, raw=args.raw, resolve_meta=not args.no_meta)
         )
+    if args.command == "probe-history":
+        return asyncio.run(_probe_history())
     if args.command == "run":
         return asyncio.run(_run())
     return _status()

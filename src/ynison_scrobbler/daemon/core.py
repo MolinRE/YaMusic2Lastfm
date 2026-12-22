@@ -21,9 +21,12 @@ from ..config import Settings
 from ..lastfm.client import LastfmClient, LastfmError
 from ..secrets import SecretStore
 from ..telegram.bot import BotService
+from ..trackers.history import HistoryTracker
+from ..trackers.ledger import ScrobbleLedger
 from ..trackers.playback import NowPlaying, PlaybackTracker, Scrobble
 from ..util.logging import get_logger
 from ..yandex.auth import TokenManager, TrackResolver, YandexAuthError
+from ..yandex.history import HistoryFetcher, HistoryFetchError
 from ..yandex.ynison_bridge import build_snapshot
 
 log = get_logger(__name__)
@@ -51,6 +54,16 @@ class ScrobblerDaemon:
         self.resolver = TrackResolver(lambda: self.tokens.access_token)
         self.tracker = PlaybackTracker(settings)
 
+        # Fallback через историю (Станция/Алиса не участвуют в Ynison).
+        self.history_fetcher = HistoryFetcher(lambda: self.tokens.access_token)
+        self.history_tracker = HistoryTracker(settings)
+        self.ledger = ScrobbleLedger()
+        self._history_primed = False
+        # Длительности треков для history-трекера (track_id:album_id -> ms).
+        self._history_durations: dict[tuple[str, str], int | None] = {}
+        # Трек -> монотонное время последнего Now Playing (антидубль между путями).
+        self._now_playing_at: dict[str, float] = {}
+
         self.bot: BotService | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stop = asyncio.Event()
@@ -58,9 +71,10 @@ class ScrobblerDaemon:
         self._events_queue: asyncio.Queue[list[NowPlaying | Scrobble]] = asyncio.Queue()
 
         # Монотонные часы для healthcheck (не зависят от системного времени).
-        self._last_event_at = time.monotonic()
+        # Обновляются при любом признаке жизни: фрейм Ynison или успешный опрос истории.
+        self._last_signal_at = time.monotonic()
         self._idle_notified = False
-        # Антиспам для ошибок Ynison: текст -> время последнего уведомления.
+        # Антиспам для ошибок: ключ -> время последнего уведомления.
         self._last_error_notified: dict[str, float] = {}
 
     # ── инфраструктура ─────────────────────────────────────────────────────
@@ -102,12 +116,16 @@ class ScrobblerDaemon:
 
     def _pause_scrobbling(self) -> None:
         self.tracker.set_enabled(False)
+        self.history_tracker.set_enabled(False)
 
     def _resume_scrobbling(self) -> None:
         self.tracker.set_enabled(True)
+        self.history_tracker.set_enabled(True)
 
     def _status_text(self) -> str:
         lines = [self.tracker.describe()]
+        if self.settings.use_history_fallback:
+            lines.append(self.history_tracker.describe())
         if self.tokens.secrets.yandex_refresh_token:
             lines.append("Сессия Яндекса: сохранена (refresh есть).")
         else:
@@ -161,11 +179,25 @@ class ScrobblerDaemon:
                 continue
             try:
                 if isinstance(event, NowPlaying):
+                    now = time.monotonic()
+                    last_np = self._now_playing_at.get(event.track_id)
+                    if last_np is not None and now - last_np < 120.0:
+                        continue  # тот же трек уже анонсирован (другой путь/повтор фрейма)
+                    self._now_playing_at[event.track_id] = now
                     await self.lastfm.update_now_playing(
                         meta["artist"], meta["title"], meta.get("album"), _dur_sec(event.duration_ms)
                     )
                     log.info("Now Playing: %s — %s", meta["artist"], meta["title"])
                 elif isinstance(event, Scrobble):
+                    if self.ledger.is_duplicate(event.track_id, event.started_at):
+                        log.info(
+                            "Пропуск дубля скроббла: %s — %s @ %s",
+                            meta["artist"], meta["title"], event.started_at,
+                        )
+                        continue
+                    # Помечаем до отправки: событие от другого источника не должно
+                    # превратиться в дубль, даже если Last.fm временно недоступен.
+                    self.ledger.remember(event.track_id, event.started_at)
                     await self.lastfm.scrobble(
                         meta["artist"],
                         meta["title"],
@@ -231,7 +263,7 @@ class ScrobblerDaemon:
         @client.on_state
         def _on_state(state) -> None:
             try:
-                self._last_event_at = time.monotonic()
+                self._last_signal_at = time.monotonic()
                 self._idle_notified = False
                 self._last_error_notified.pop("ynison-connection", None)
                 self._last_error_notified.pop("ynison-errors", None)
@@ -358,6 +390,86 @@ class ScrobblerDaemon:
             if self._stop.is_set():
                 return
 
+    # ── History-fallback (Станция/Алиса) ───────────────────────────────────
+    async def _history_loop(self) -> None:
+        """Опрашивает /users/{uid}/contexts и кормит HistoryTracker.
+
+        Умные колонки не участвуют в Ynison-сессии, но их прослушивания видны
+        здесь с точными таймстемпами старта.
+        """
+        interval = self.settings.history_poll_interval_sec
+        while not self._stop.is_set():
+            await self._history_poll_once()
+
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._stop.wait(), timeout=interval)
+
+    async def _history_poll_once(self) -> None:
+        try:
+            events = await self.history_fetcher.fetch(
+                context_count=self.settings.history_context_count,
+                track_count=self.settings.history_track_count,
+            )
+        except HistoryFetchError as exc:
+            log.warning("Не удалось получить историю: %s", exc)
+            if exc.status_code in (401, 403):
+                await self._notify_error(
+                    "history-unauthorized",
+                    "🔐 Яндекс отклонил токен при чтении истории (сессия протухла). "
+                    "Выполни /reauth в этом чате.",
+                    cooldown_sec=0.0,
+                )
+            else:
+                await self._notify_error(
+                    "history-fetch",
+                    f"⚠️ Не удалось получить историю прослушиваний: {exc}",
+                )
+            return
+        except Exception as exc:
+            log.exception("Ошибка опроса истории: %s", exc)
+            await self._notify_error(
+                "history-fetch",
+                f"⚠️ Ошибка опроса истории: {type(exc).__name__}: {exc}",
+            )
+            return
+
+        self._last_signal_at = time.monotonic()
+        self._idle_notified = False
+        self._last_error_notified.pop("history-fetch", None)
+        self._last_error_notified.pop("history-unauthorized", None)
+
+        if not self._history_primed:
+            self.history_tracker.prime(events, lambda tid, aid: self._history_durations.get((tid, aid or "")))
+            self._history_primed = True
+            log.info("История: стартовый снапшот (%d событий) — старые не скробблим", len(events))
+            return
+
+        if not events:
+            return
+
+        # Длительности нужны трекеру синхронно. Резолвим только свежие треки
+        # (старше суток для скробблинга неактуальны) и кэшируем результат.
+        now = time.time()
+        for event in events:
+            key = (event.track_id, event.album_id or "")
+            if key in self._history_durations:
+                continue
+            if now - event.started_at > 86_400:
+                self._history_durations[key] = None
+                continue
+            meta = self.resolver.get_cached(event.track_id, event.album_id)
+            if meta is None:
+                meta = await self.resolver.resolve(event.track_id, event.album_id)
+            self._history_durations[key] = (meta or {}).get("duration_ms")
+
+        out = self.history_tracker.update(
+            events,
+            now,
+            lambda tid, aid: self._history_durations.get((tid, aid or "")),
+        )
+        if out:
+            self._schedule_events(out)
+
     async def _healthcheck_loop(self) -> None:
         interval = self.settings.healthcheck_interval_sec
         while not self._stop.is_set():
@@ -372,18 +484,18 @@ class ScrobblerDaemon:
                 if self.bot is not None:
                     await self.notify("✅ Telegram-бот подключился.")
 
-            idle = time.monotonic() - self._last_event_at
+            idle = time.monotonic() - self._last_signal_at
             if idle > interval * 3 and not self._idle_notified:
                 self._idle_notified = True
                 await self.notify(
-                    f"⚠️ Больше {int(idle // 60)} мин не было событий Ynison. "
+                    f"⚠️ Больше {int(idle // 60)} мин не было событий (ни Ynison, ни истории). "
                     "Возможно, потеряно соединение или сессия Яндекса протухла (/reauth)."
                 )
 
     # ── публичный запуск/остановка ─────────────────────────────────────────
     async def run(self) -> None:
         self._loop = asyncio.get_running_loop()
-        self._last_event_at = time.monotonic()
+        self._last_signal_at = time.monotonic()
 
         await self._start_bot_if_configured()
         if not self.lastfm.session_key:
@@ -398,6 +510,8 @@ class ScrobblerDaemon:
             asyncio.create_task(self._events_worker(), name="events"),
             asyncio.create_task(self._healthcheck_loop(), name="healthcheck"),
         ]
+        if self.settings.use_history_fallback:
+            tasks.append(asyncio.create_task(self._history_loop(), name="history"))
         try:
             await self._stop.wait()
         finally:

@@ -43,6 +43,12 @@ class Settings(BaseSettings):
     devices_allowlist: list[str] = Field(default_factory=list)
     scrobble_infinite: bool = True
 
+    # History fallback (для Станции/Алисы, которых нет в Ynison) ------------
+    use_history_fallback: bool = True
+    history_poll_interval_sec: int = 15
+    history_context_count: int = 50
+    history_track_count: int = 10
+
     # Diagnostics ----------------------------------------------------------
     log_level: str = "info"
     healthcheck_interval_sec: int = 300

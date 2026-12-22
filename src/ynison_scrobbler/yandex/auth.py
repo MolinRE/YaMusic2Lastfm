@@ -160,6 +160,13 @@ class TrackResolver:
             self._cache.popitem(last=False)
         return value
 
+    def get_cached(self, track_id: str, album_id: str | None) -> dict | None:
+        """Синхронно достать метаданные из кэша (без сети)."""
+        cached = self._cache.get((track_id, album_id or ""))
+        if cached is not None:
+            self._cache.move_to_end((track_id, album_id or ""))
+        return cached
+
     async def resolve(self, track_id: str, album_id: str | None) -> dict | None:
         key = (track_id, album_id or "")
         cached = self._cache.get(key)

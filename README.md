@@ -11,11 +11,20 @@
 
 ## Возможности
 
-- 🎧 Скробблинг с любого устройства аккаунта, включая умную колонку.
+- 🎧 Скробблинг с любого устройства аккаунта, включая умную колонку (**Яндекс Станция**).
 - ⏱ Корректные `timestamp` по правилам Last.fm (≥50% трека или 4 минуты, минимум 30 сек).
 - 🛰 «Now Playing» в Last.fm в реальном времени.
 - 🛡 Устойчивость 24/7: автопереподключение, ретраи.
 - 📲 **Telegram-бот**: уведомления о поломках и перевыпуск сессии Яндекса по команде.
+
+### Два источника прослушиваний
+
+1. **Ynison** (WebSocket, реальное состояние плеера) — основной путь для телефона/веба/десктопа.
+2. **History fallback** (`/users/{uid}/contexts`) — опрос истории прослушиваний с точными
+   таймстемпами старта. Нужен для умных колонок (Станция/Алиса): они **не участвуют
+   в Ynison-сессии**, но их прослушивания попадают в историю с `client: "alice"`.
+
+Оба пути сходятся в один скробблер; дубли отсекаются реестром (по `track_id` и окну времени).
 
 ## Установка
 
@@ -66,11 +75,12 @@ ynison-scrobbler run
 ## CLI
 
 ```
-ynison-scrobbler auth-yandex   # Device Flow Яндекса
-ynison-scrobbler auth-lastfm   # desktop-auth Last.fm
-ynison-scrobbler probe         # что играет сейчас (проверка Ynison)
-ynison-scrobbler run           # демон
-ynison-scrobbler status        # краткий статус по локальным данным
+ynison-scrobbler auth-yandex     # Device Flow Яндекса
+ynison-scrobbler auth-lastfm     # desktop-auth Last.fm
+ynison-scrobbler probe           # что играет сейчас (проверка Ynison)
+ynison-scrobbler probe-history   # последние прослушивания из истории (fallback)
+ynison-scrobbler run             # демон
+ynison-scrobbler status          # краткий статус по локальным данным
 ```
 
 ### Диагностика Ynison (`probe`)

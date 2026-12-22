@@ -12,6 +12,24 @@ from dataclasses import dataclass, field
 from ..config import Settings
 
 
+def scrobble_threshold_ms(duration_ms: int, settings: Settings) -> int | None:
+    """Порог прослушивания (мс) по правилам Last.fm.
+
+    >= 50% длительности, но не более cutoff (4 мин) для длинных треков,
+    и не менее min_listen (30 с). Для неизвестной длительности (<= 0) — ``None``.
+    """
+    if duration_ms <= 0:
+        return None
+    by_percent = int(duration_ms * (settings.scrobble_percent / 100.0))
+    return max(settings.min_listen_ms, min(by_percent, settings.long_track_cutoff_ms))
+
+
+def effective_threshold_ms(duration_ms: int, settings: Settings) -> int:
+    """Порог для трекера; для неизвестной длительности — min_listen."""
+    threshold = scrobble_threshold_ms(duration_ms, settings)
+    return threshold if threshold is not None else settings.min_listen_ms
+
+
 @dataclass(frozen=True)
 class PlayableSnapshot:
     """Нормализованный снимок текущего воспроизведения."""
@@ -92,12 +110,7 @@ class PlaybackTracker:
 
     # ── порог скробблинга ──────────────────────────────────────────────────
     def _threshold_ms(self, duration_ms: int) -> int | None:
-        if duration_ms <= 0:
-            return None  # длительность неизвестна (infinite)
-        pct = self.settings.scrobble_percent / 100.0
-        by_percent = int(duration_ms * pct)
-        by_cutoff = self.settings.long_track_cutoff_ms
-        return max(self.settings.min_listen_ms, min(by_percent, by_cutoff))
+        return scrobble_threshold_ms(duration_ms, self.settings)
 
     def _should_scrobble(self, active: _Active) -> bool:
         snap = active.snapshot
