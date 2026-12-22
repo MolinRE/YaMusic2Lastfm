@@ -6,13 +6,15 @@
 ``GET /users/{uid}/contexts``, который отдаёт недавние прослушивания по
 контекстам (radio/album/artist/playlist/...) с:
 
-* точным ISO-таймстемпом старта трека (``timestamp``);
+* ISO-таймстемпом ``timestamp`` — это момент **окончания** трека (запись
+  появляется, когда трек доиграл или его переключили, и timestamp совпадает
+  с моментом смены);
 * клиентом-источником (``client``: ``alice``, ``android``, ``web``);
 * идентификатором трека и альбома.
 
-Таймстемп близок к моменту старта: по нему можно оценить, сколько трека
-реально прослушано (разница между стартами соседних треков, с учётом
-длительности), и применить стандартные правила скробблинга Last.fm.
+Зная момент окончания и предыдущую запись в том же контексте (её timestamp =
+момент старта текущего трека), можно оценить, сколько трека реально прослушано,
+и применить стандартные правила скробблинга Last.fm.
 """
 
 from __future__ import annotations
@@ -48,14 +50,15 @@ class HistoryEvent:
 
     track_id: str
     album_id: str | None
-    started_at: float          # unix seconds (из поля timestamp)
+    # unix seconds из поля timestamp = момент ОКОНЧАНИЯ трека (запись в истории)
+    recorded_at: float
     client: str                # alice | android | web | ...
     context: str               # radio | album | artist | playlist | search | other
     context_item: str
 
     @property
     def key(self) -> str:
-        return f"{self.track_id}:{int(self.started_at)}"
+        return f"{self.track_id}:{int(self.recorded_at)}"
 
 
 def parse_iso_timestamp(value: object) -> float | None:
@@ -88,8 +91,8 @@ def parse_contexts(payload: dict) -> list[HistoryEvent]:
         for track in ctx.get("tracks") or []:
             if not isinstance(track, dict):
                 continue
-            started_at = parse_iso_timestamp(track.get("timestamp"))
-            if started_at is None:
+            recorded_at = parse_iso_timestamp(track.get("timestamp"))
+            if recorded_at is None:
                 continue
             track_ref = track.get("trackId") or {}
             if not isinstance(track_ref, dict):
@@ -100,18 +103,18 @@ def parse_contexts(payload: dict) -> list[HistoryEvent]:
             track_id_str = str(track_id)
             album_ref = track_ref.get("albumId")
             album_id = str(album_ref) if album_ref not in (None, "") else None
-            key = (track_id_str, started_at)
+            key = (track_id_str, recorded_at)
             if key in events:
                 continue
             events[key] = HistoryEvent(
                 track_id=track_id_str,
                 album_id=album_id,
-                started_at=started_at,
+                recorded_at=recorded_at,
                 client=client,
                 context=context,
                 context_item=context_item,
             )
-    return sorted(events.values(), key=lambda e: e.started_at, reverse=True)
+    return sorted(events.values(), key=lambda e: e.recorded_at, reverse=True)
 
 
 class HistoryFetcher:

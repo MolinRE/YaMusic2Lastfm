@@ -130,7 +130,7 @@ async def _probe_history(limit: int = 15) -> int:
     for event in events[:limit]:
         meta = await resolver.resolve(event.track_id, event.album_id)
         title = f"{meta['artist']} — {meta['title']}" if meta else f"track {event.track_id}"
-        stamp = _fmt_ts(event.started_at)
+        stamp = _fmt_ts(event.recorded_at)
         print(f"  {stamp}  [{event.client}/{event.context}]  {title}")
     return 0
 

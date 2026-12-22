@@ -1,4 +1,8 @@
-"""Тесты history-fallback: парсер /contexts, HistoryTracker, ScrobbleLedger."""
+"""Тесты history-fallback: парсер /contexts, HistoryTracker, ScrobbleLedger.
+
+Семантика /contexts: запись появляется по ОКОНЧАНИИ трека, а её timestamp —
+момент окончания (старт следующего трека).
+"""
 
 from __future__ import annotations
 
@@ -7,14 +11,14 @@ from pathlib import Path
 from ynison_scrobbler.config import Settings
 from ynison_scrobbler.trackers.history import HistoryTracker
 from ynison_scrobbler.trackers.ledger import ScrobbleLedger
-from ynison_scrobbler.trackers.playback import NowPlaying, Scrobble
+from ynison_scrobbler.trackers.playback import Scrobble
 from ynison_scrobbler.yandex.history import (
     HistoryEvent,
     parse_contexts,
     parse_iso_timestamp,
 )
 
-TS0 = 1_700_000_000.0  # условный старт
+TS0 = 1_700_000_000.0  # условный момент
 
 
 def make_settings(**overrides) -> Settings:
@@ -32,7 +36,7 @@ def make_settings(**overrides) -> Settings:
 
 def event(
     track_id="100",
-    started_at=TS0,
+    ended_at=TS0,
     client="alice",
     context="radio",
     item="user:onyourwave",
@@ -40,7 +44,7 @@ def event(
     return HistoryEvent(
         track_id=track_id,
         album_id="200",
-        started_at=started_at,
+        recorded_at=ended_at,  # в API это момент окончания записи
         client=client,
         context=context,
         context_item=item,
@@ -79,92 +83,123 @@ def test_parse_contexts_flattens_and_sorts() -> None:
     }
     events = parse_contexts(payload)
     assert len(events) == 2
-    # Свежие первыми
-    assert events[0].track_id == "2"
+    assert events[0].track_id == "2"  # свежие первыми
     assert events[0].album_id is None
     assert events[0].client == "web"
     assert events[1].track_id == "1"
     assert events[1].album_id == "10"
 
 
-def test_now_playing_then_scrobble_after_threshold() -> None:
+def test_new_record_after_previous_gives_start_and_scrobble() -> None:
     tracker = HistoryTracker(make_settings())
-    tracker.prime([], lambda _t, _a: None)
+    # В истории уже была предыдущая запись (prev), завершившаяся в TS0.
+    tracker.prime([event(track_id="prev", ended_at=TS0)], lambda _t, _a: 200_000)
 
-    # duration 200s -> порог 100s
-    durs = {"100": 200_000}
-    events = tracker.update([event()], TS0 + 5, lambda t, _a: durs.get(t))
-    assert any(isinstance(e, NowPlaying) for e in events)
-    assert not any(isinstance(e, Scrobble) for e in events)
-
-    events = tracker.update([event()], TS0 + 101, lambda t, _a: durs.get(t))
-    scrobbles = [e for e in events if isinstance(e, Scrobble)]
-    assert len(scrobbles) == 1
-    assert scrobbles[0].started_at == int(TS0)
-
-    # повторно не шлём
-    events = tracker.update([event()], TS0 + 150, lambda t, _a: durs.get(t))
-    assert not any(isinstance(e, Scrobble) for e in events)
-
-
-def test_no_scrobble_if_played_too_short() -> None:
-    tracker = HistoryTracker(make_settings())
-    tracker.prime([], lambda _t, _a: None)
-    durs = {"100": 200_000, "101": 200_000}
-
-    tracker.update([event(track_id="100")], TS0 + 5, lambda t, _a: durs.get(t))
-    # Трек сменился через 20 секунд -> не скробблим
-    events = tracker.update([event(track_id="101", started_at=TS0 + 20)], TS0 + 25, lambda t, _a: durs.get(t))
-    assert not any(isinstance(e, Scrobble) for e in events)
-    assert any(isinstance(e, NowPlaying) for e in events)
-
-
-def test_previous_track_finalized_on_change() -> None:
-    tracker = HistoryTracker(make_settings())
-    tracker.prime([], lambda _t, _a: None)
-    durs = {"100": 200_000, "101": 200_000}
-    tracker.update([event(track_id="100")], TS0 + 5, lambda t, _a: durs.get(t))
-    # Следующий появился через 120с -> порог 100с набран, должен уйти скроббл
-    events = tracker.update(
-        [event(track_id="101", started_at=TS0 + 120)],
-        TS0 + 125,
-        lambda t, _a: durs.get(t),
-    )
-    scrobbles = [e for e in events if isinstance(e, Scrobble)]
+    durs = {"100": 200_000, "prev": 200_000}
+    # Новый трек завершился через 200 с после prev -> прослушан целиком.
+    out = tracker.update([event(track_id="100", ended_at=TS0 + 200)], TS0 + 200, lambda t, _a: durs.get(t))
+    scrobbles = [e for e in out if isinstance(e, Scrobble)]
     assert len(scrobbles) == 1
     assert scrobbles[0].track_id == "100"
+    # Старт = момент окончания предыдущей записи
+    assert scrobbles[0].started_at == int(TS0)
+
+    # Тот же список повторно — дубля нет
+    out2 = tracker.update([event(track_id="100", ended_at=TS0 + 200)], TS0 + 210, lambda t, _a: durs.get(t))
+    assert out2 == []
 
 
-def test_prime_ignores_pre_existing() -> None:
-    tracker = HistoryTracker(make_settings())
-    tracker.prime([event()], lambda _t, _a: 200_000)
-    # Уже было на старте -> ни Now Playing, ни скроббла
-    events = tracker.update([event()], TS0 + 500, lambda _t, _a: 200_000)
-    assert events == []
-
-
-def test_stale_event_is_ignored_completely() -> None:
+def test_record_without_previous_uses_duration() -> None:
     tracker = HistoryTracker(make_settings())
     tracker.prime([], lambda _t, _a: None)
-    # Трек стартовал час назад и давно закончился: ни Now Playing, ни скроббла —
-    # это «хвост» из истории, а не текущее прослушивание.
-    events = tracker.update([event(started_at=TS0)], TS0 + 3600, lambda _t, _a: 200_000)
-    assert events == []
-    # И при следующих опросах он тоже не «досчитает» до порога.
-    assert tracker.update([event(started_at=TS0)], TS0 + 3700, lambda _t, _a: 200_000) == []
+    durs = {"100": 200_000}
+    out = tracker.update([event(track_id="100", ended_at=TS0 + 300)], TS0 + 300, lambda t, _a: durs.get(t))
+    scrobbles = [e for e in out if isinstance(e, Scrobble)]
+    assert len(scrobbles) == 1
+    # Старт оцениваем как end - duration = TS0 + 100
+    assert scrobbles[0].started_at == int(TS0 + 100)
+
+
+def test_short_skip_is_not_scrobbled() -> None:
+    tracker = HistoryTracker(make_settings())
+    tracker.prime([event(track_id="prev", ended_at=TS0)], lambda _t, _a: 200_000)
+    durs = {"100": 200_000, "prev": 200_000}
+    # Трек переключили через 20 секунд -> ниже порога (100 с)
+    out = tracker.update([event(track_id="100", ended_at=TS0 + 20)], TS0 + 20, lambda t, _a: durs.get(t))
+    assert not any(isinstance(e, Scrobble) for e in out)
+
+
+def test_long_gap_falls_back_to_duration() -> None:
+    tracker = HistoryTracker(make_settings())
+    tracker.prime([event(track_id="prev", ended_at=TS0)], lambda _t, _a: 200_000)
+    durs = {"100": 200_000, "prev": 200_000}
+    # Между записями час — считаем, что трек проигран целиком
+    out = tracker.update(
+        [event(track_id="100", ended_at=TS0 + 3600)],
+        TS0 + 3600,
+        lambda t, _a: durs.get(t),
+    )
+    scrobbles = [e for e in out if isinstance(e, Scrobble)]
+    assert len(scrobbles) == 1
+    assert scrobbles[0].started_at == int(TS0 + 3600 - 200)
+
+
+def test_unknown_duration_retried_later() -> None:
+    tracker = HistoryTracker(make_settings())
+    tracker.prime([event(track_id="prev", ended_at=TS0)], lambda _t, _a: 200_000)
+    durs: dict[str, int | None] = {"100": None}
+    # Длительность пока неизвестна — не фиксируем состояние, ждём следующий опрос
+    out = tracker.update([event(track_id="100", ended_at=TS0 + 200)], TS0 + 200, lambda t, _a: durs.get(t))
+    assert out == []
+    # Вот теперь длительность появилась
+    durs["100"] = 200_000
+    out2 = tracker.update([event(track_id="100", ended_at=TS0 + 200)], TS0 + 210, lambda t, _a: durs.get(t))
+    assert len([e for e in out2 if isinstance(e, Scrobble)]) == 1
 
 
 def test_disabled_tracker_is_noop() -> None:
     tracker = HistoryTracker(make_settings())
-    tracker.prime([], lambda _t, _a: None)
     tracker.set_enabled(False)
     assert tracker.update([event()], TS0 + 500, lambda _t, _a: 200_000) == []
 
 
 def test_ledger_dedupes_within_window() -> None:
-    ledger = ScrobbleLedger(window_sec=120)
-    ledger.remember("100", TS0)
-    assert ledger.is_duplicate("100", TS0 + 3)       # тот же старт ±несколько секунд
-    assert ledger.is_duplicate("100", TS0 - 5)
+    ledger = ScrobbleLedger(same_source_window_sec=5, cross_source_window_sec=60)
+    ledger.remember("100", TS0)  # source по умолчанию ynison
+    assert ledger.is_duplicate("100", TS0 + 3)         # тот же источник, ±пара секунд
+    assert ledger.is_duplicate("100", TS0 - 2)
     assert not ledger.is_duplicate("100", TS0 + 500)  # далеко по времени
     assert not ledger.is_duplicate("101", TS0)        # другой трек
+
+
+def test_ledger_cross_source_wide_window() -> None:
+    ledger = ScrobbleLedger(same_source_window_sec=5, cross_source_window_sec=60)
+    ledger.remember("100", TS0, "ynison")
+    # история пришла с другим (ошибочным в прошлом) стартом — всё равно дубль
+    assert ledger.is_duplicate("100", TS0 + 45, "history")
+    # а легитимный repeat-one того же источника в узком окне не подавляется
+    assert not ledger.is_duplicate("100", TS0 + 45, "ynison")
+
+
+def test_ledger_persists_across_restart(tmp_path) -> None:
+    import time
+
+    path = tmp_path / "ledger.json"
+    recent = time.time() - 60
+    ledger = ScrobbleLedger(path=path)
+    ledger.remember("100", recent, "history")
+    assert path.exists()
+
+    # «Рестарт»: новый экземпляр подтягивает сохранённое и помнит скроббл
+    # (включая источник — для кросс-дедупликации).
+    restarted = ScrobbleLedger(path=path)
+    restarted.load()
+    assert restarted.is_duplicate("100", recent + 2, "history")
+    assert restarted.is_duplicate("100", recent + 30, "ynison")
+
+    # Старые записи (старше недели) не загружаются.
+    old = ScrobbleLedger(path=tmp_path / "old.json")
+    old.remember("200", TS0)  # TS0 — давно в прошлом
+    reloaded = ScrobbleLedger(path=tmp_path / "old.json")
+    reloaded.load()
+    assert len(reloaded) == 0

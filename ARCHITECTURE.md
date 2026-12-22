@@ -96,9 +96,13 @@ ynison-scrobbler/
 - `player_state.player_queue.current_playable_index` + `playable_list` → текущий `Playable`;
 - `Playable`: `playable_id` (= track_id), `album_id_optional` (= album_id),
   `playable_type` (TRACK / INFINITE / VIDEO_CLIP / LOCAL_TRACK), `title`,
-  `playback_action_id_optional` (уникальный ID конкретного воспроизведения);
+  `playback_action_id_optional` (ID действия; **может совпадать у разных треков**,
+  поэтому ключ проигрывания = `track_id:action_id`);
 - `player_state.status`: `progress_ms`, `duration_ms`, `paused`, `playback_speed`,
-  `version.timestamp_ms` — позицию «сейчас» считаем через `utils.get_current_progress_ms`;
+  `version.timestamp_ms` — **`progress_ms` уже актуальный** на момент фрейма;
+  между редкими фреймами позиция дорастает по часам (`(now - received_at) * speed`),
+  а не через `version.timestamp_ms` (иначе двойной счёт). Фреймы приходят только
+  на события, поэтому порог дополнительно проверяется периодическим тиком;
 - `active_device_id_optional` + `devices` → какое устройство реально играет
   (в т.ч. `SMART_SPEAKER` для Станции).
 

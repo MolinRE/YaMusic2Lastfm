@@ -67,23 +67,49 @@ def test_build_snapshot_uses_action_id_and_station() -> None:
     state = make_state()
     snap = build_snapshot(state, now_epoch=_NOW_MS / 1000.0 + 10.0)
     assert snap is not None
-    assert snap.key == "act-1"
+    # ключ = track_id + action_id (action_id не уникален между треками)
+    assert snap.key == "333:act-1"
     assert snap.track_id == "333"
     assert snap.album_id == "444"
     assert snap.title == "Song"
     assert snap.playable_type == "track"
     assert snap.device_title == "Station Mini"
     assert snap.duration_ms == 200_000
-    # 60s в статусе + 10s прошедшего времени = 70s
+    # progress_ms во фрейме уже актуальный — не раздувается прошедшим временем
+    assert snap.progress_ms == 60_000
+
+
+def test_build_snapshot_extrapolates_progress_from_receipt_time() -> None:
+    state = make_state(progress_ms=60_000, duration_ms=200_000)
+    received = _NOW_MS / 1000.0
+    # спустя 10 с после получения фрейма прогресс должен дорасти на 10 с
+    snap = build_snapshot(state, now_epoch=received + 10.0, received_at=received)
+    assert snap is not None
     assert snap.progress_ms == 70_000
+
+
+def test_build_snapshot_paused_does_not_extrapolate() -> None:
+    state = make_state(progress_ms=60_000, paused=True)
+    received = _NOW_MS / 1000.0
+    snap = build_snapshot(state, now_epoch=received + 10.0, received_at=received)
+    assert snap is not None
+    assert snap.progress_ms == 60_000
+
+
+def test_build_snapshot_does_not_double_count_stale_version_timestamp() -> None:
+    # version.timestamp_ms очень старый (час назад) — раньше это раздувало прогресс
+    state = make_state(progress_ms=60_000, duration_ms=200_000)
+    snap = build_snapshot(state, now_epoch=_NOW_MS / 1000.0 + 3600.0)
+    assert snap is not None
+    assert snap.progress_ms == 60_000
 
 
 def test_build_snapshot_without_action_id_falls_back_to_track_and_start() -> None:
     state = make_state(action_id=None, progress_ms=30_000)
-    now = _NOW_MS / 1000.0 + 5.0
+    now = _NOW_MS / 1000.0
     snap = build_snapshot(state, now_epoch=now)
     assert snap is not None
-    start = now - 35.0
+    start = now - 30.0
     assert snap.key == f"333:{int(start)}"
 
 

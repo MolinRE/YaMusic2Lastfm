@@ -57,7 +57,8 @@ class ScrobblerDaemon:
         # Fallback через историю (Станция/Алиса не участвуют в Ynison).
         self.history_fetcher = HistoryFetcher(lambda: self.tokens.access_token)
         self.history_tracker = HistoryTracker(settings)
-        self.ledger = ScrobbleLedger()
+        self.ledger = ScrobbleLedger(path=settings.db_path.with_suffix(".ledger.json"))
+        self.ledger.load()
         self._history_primed = False
         # Длительности треков для history-трекера (track_id:album_id -> ms).
         self._history_durations: dict[tuple[str, str], int | None] = {}
@@ -189,7 +190,7 @@ class ScrobblerDaemon:
                     )
                     log.info("Now Playing: %s — %s", meta["artist"], meta["title"])
                 elif isinstance(event, Scrobble):
-                    if self.ledger.is_duplicate(event.track_id, event.started_at):
+                    if self.ledger.is_duplicate(event.track_id, event.started_at, event.source):
                         log.info(
                             "Пропуск дубля скроббла: %s — %s @ %s",
                             meta["artist"], meta["title"], event.started_at,
@@ -197,7 +198,7 @@ class ScrobblerDaemon:
                         continue
                     # Помечаем до отправки: событие от другого источника не должно
                     # превратиться в дубль, даже если Last.fm временно недоступен.
-                    self.ledger.remember(event.track_id, event.started_at)
+                    self.ledger.remember(event.track_id, event.started_at, event.source)
                     await self.lastfm.scrobble(
                         meta["artist"],
                         meta["title"],
@@ -454,13 +455,16 @@ class ScrobblerDaemon:
             key = (event.track_id, event.album_id or "")
             if key in self._history_durations:
                 continue
-            if now - event.started_at > 86_400:
+            if now - event.recorded_at > 86_400:
                 self._history_durations[key] = None
                 continue
             meta = self.resolver.get_cached(event.track_id, event.album_id)
             if meta is None:
                 meta = await self.resolver.resolve(event.track_id, event.album_id)
-            self._history_durations[key] = (meta or {}).get("duration_ms")
+            duration = (meta or {}).get("duration_ms")
+            if duration:
+                self._history_durations[key] = duration
+            # если не получилось — не кэшируем None, попробуем на следующем опросе
 
         out = self.history_tracker.update(
             events,
@@ -469,6 +473,21 @@ class ScrobblerDaemon:
         )
         if out:
             self._schedule_events(out)
+
+    async def _tick_loop(self) -> None:
+        """Периодически проверяет порог скробблинга у Ynison-трекера.
+
+        Фреймы Ynison приходят только на события (смена трека/пауза), поэтому
+        между ними прослушанное время досчитывается по часам.
+        """
+        while not self._stop.is_set():
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._stop.wait(), timeout=10.0)
+            if self._stop.is_set():
+                return
+            events = self.tracker.tick(time.time())
+            if events:
+                self._schedule_events(events)
 
     async def _healthcheck_loop(self) -> None:
         interval = self.settings.healthcheck_interval_sec
@@ -509,6 +528,7 @@ class ScrobblerDaemon:
             asyncio.create_task(self._yandex_loop(), name="yandex"),
             asyncio.create_task(self._events_worker(), name="events"),
             asyncio.create_task(self._healthcheck_loop(), name="healthcheck"),
+            asyncio.create_task(self._tick_loop(), name="tick"),
         ]
         if self.settings.use_history_fallback:
             tasks.append(asyncio.create_task(self._history_loop(), name="history"))

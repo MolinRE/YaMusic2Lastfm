@@ -128,6 +128,25 @@ def test_disabled_tracker_emits_nothing() -> None:
     assert any(isinstance(e, NowPlaying) for e in events)
 
 
+def test_tick_scrobbles_between_frames() -> None:
+    tracker = PlaybackTracker(make_settings())
+    # Один фрейм в начале трека (200s), больше фреймов нет.
+    tracker.update(snap(duration_ms=200_000, progress_ms=0, now_epoch=1000.0))
+    # Через 101 с тик должен заскробблить (порог 100 с), не дожидаясь нового фрейма.
+    events = tracker.tick(1000.0 + 101.0)
+    scrobbles = [e for e in events if isinstance(e, Scrobble)]
+    assert len(scrobbles) == 1
+    assert scrobbles[0].started_at == 1000
+    # Повторный тик не шлёт дубль
+    assert tracker.tick(1000.0 + 150.0) == []
+
+
+def test_tick_ignores_paused_track() -> None:
+    tracker = PlaybackTracker(make_settings())
+    tracker.update(snap(duration_ms=200_000, progress_ms=0, paused=True, now_epoch=1000.0))
+    assert tracker.tick(1000.0 + 200.0) == []
+
+
 def test_repeat_one_scrbbles_again_on_progress_reset() -> None:
     tracker = PlaybackTracker(make_settings())
     # Первый проход: дошли до 150s -> скроббл.

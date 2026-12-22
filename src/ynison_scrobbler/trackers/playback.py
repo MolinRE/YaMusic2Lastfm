@@ -63,6 +63,7 @@ class Scrobble:
     title: str
     duration_ms: int
     started_at: int          # unix seconds, момент старта
+    source: str = "ynison"   # откуда пришёл скроббл: ynison | history
 
 
 @dataclass
@@ -70,6 +71,7 @@ class _Active:
     snapshot: PlayableSnapshot
     listened_ms: int = 0
     last_progress_ms: int = 0
+    last_tick_epoch: float = 0.0
     started_at: float = 0.0
     now_playing_sent: bool = False
     scrobbled: bool = False
@@ -158,11 +160,16 @@ class PlaybackTracker:
 
         if self._active is None:
             started_at = snap.now_epoch - snap.progress_ms / 1000.0
-            self._active = _Active(snapshot=snap, started_at=started_at)
+            self._active = _Active(
+                snapshot=snap,
+                started_at=started_at,
+                last_tick_epoch=snap.now_epoch,
+            )
 
         active = self._active
         active.snapshot = snap  # обновляем статус/прогресс
         active.last_progress_ms = snap.progress_ms
+        active.last_tick_epoch = snap.now_epoch
         active.listened_ms = max(active.listened_ms, snap.progress_ms)
 
         # Now Playing — один раз на проигрывание, когда реально играет.
@@ -184,6 +191,31 @@ class PlaybackTracker:
             active.scrobbled = True
 
         return events
+
+    def tick(self, now_epoch: float) -> list[Scrobble]:
+        """Проверить порог между редкими фреймами Ynison.
+
+        Фреймы приходят только на события (смена трека/пауза/подключение),
+        поэтому прослушанное время досчитываем по часам от последнего снимка.
+        """
+        if not self._enabled or self._active is None:
+            return []
+        active = self._active
+        snap = active.snapshot
+        if snap.paused or active.scrobbled or not self._allowed(snap):
+            return []
+
+        delta_ms = int(max(0.0, now_epoch - active.last_tick_epoch) * 1000)
+        listened = active.listened_ms + delta_ms
+        if snap.duration_ms > 0:
+            listened = min(listened, snap.duration_ms)
+        active.listened_ms = listened
+        active.last_tick_epoch = now_epoch
+
+        if self._should_scrobble(active):
+            active.scrobbled = True
+            return [self._make_scrobble(active)]
+        return []
 
     def _make_scrobble(self, active: _Active) -> Scrobble:
         snap = active.snapshot
