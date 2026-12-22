@@ -115,3 +115,30 @@ def test_track_change_finalizes_previous() -> None:
     events = tracker.update(snap(key="b", track_id="999", duration_ms=200_000, progress_ms=0))
     # Новый трек: должен быть NowPlaying, а предыдущий уже заскробблен
     assert any(isinstance(e, NowPlaying) for e in events)
+
+
+def test_disabled_tracker_emits_nothing() -> None:
+    tracker = PlaybackTracker(make_settings())
+    tracker.set_enabled(False)
+    events = tracker.update(snap(progress_ms=150_000, key="a"))
+    assert events == []
+    # После включения начинаем отслеживать с чистого листа.
+    tracker.set_enabled(True)
+    events = tracker.update(snap(progress_ms=0, key="b"))
+    assert any(isinstance(e, NowPlaying) for e in events)
+
+
+def test_repeat_one_scrbbles_again_on_progress_reset() -> None:
+    tracker = PlaybackTracker(make_settings())
+    # Первый проход: дошли до 150s -> скроббл.
+    tracker.update(snap(key="a", duration_ms=200_000, progress_ms=0))
+    first = tracker.update(snap(key="a", duration_ms=200_000, progress_ms=150_000))
+    assert any(isinstance(e, Scrobble) for e in first)
+
+    # Повтор с тем же action_id: прогресс упал к началу -> начинаем заново.
+    second_start = tracker.update(snap(key="a", duration_ms=200_000, progress_ms=1_000))
+    assert any(isinstance(e, NowPlaying) for e in second_start)
+
+    second = tracker.update(snap(key="a", duration_ms=200_000, progress_ms=150_000))
+    scrobbles = [e for e in second if isinstance(e, Scrobble)]
+    assert len(scrobbles) == 1

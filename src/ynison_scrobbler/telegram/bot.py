@@ -68,11 +68,21 @@ class BotService:
         await self._app.shutdown()
 
     async def notify(self, text: str) -> None:
-        """Отправить уведомление в разрешённый чат."""
+        """Отправить уведомление в разрешённый чат.
+
+        Текст трактуется как HTML; если разметка не парсится (например, в тексте
+        ошибки встретился «<»), пересылаем как обычный текст.
+        """
         if self._app is None:
             log.warning("Бот ещё не запущен, уведомление потеряно: %s", text)
             return
-        await self._app.bot.send_message(chat_id=self.chat_id, text=text, parse_mode=ParseMode.HTML)
+        from telegram.error import BadRequest
+
+        try:
+            await self._app.bot.send_message(chat_id=self.chat_id, text=text, parse_mode=ParseMode.HTML)
+        except BadRequest as exc:
+            log.warning("HTML-уведомление не разобрано (%s), шлю как текст", exc)
+            await self._app.bot.send_message(chat_id=self.chat_id, text=text)
 
     # ── защита: только владелец ─────────────────────────────────────────────
     def _is_owner(self, update: Update) -> bool:

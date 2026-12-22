@@ -52,8 +52,23 @@ def _active_device_title(state: Any) -> tuple[str, int | None]:
     return ("unknown", None)
 
 
+def _has_injected(state: Any) -> bool:
+    """Играет ли сейчас инжект (реклама/шот Алисы/преролл) вместо музыки."""
+    inject = getattr(getattr(state, "player_state", None), "player_queue_inject_optional", None)
+    if inject is None:
+        return False
+    playable = getattr(inject, "playable", None)
+    return bool(playable is not None and getattr(playable, "playable_id", ""))
+
+
 def build_snapshot(state: Any, *, now_epoch: float | None = None) -> PlayableSnapshot | None:
-    """Собрать снимок текущего воспроизведения из состояния Ynison."""
+    """Собрать снимок текущего воспроизведения из состояния Ynison.
+
+    Возвращает ``None``, если очередь пуста или сейчас играет инжект
+    (реклама/шот Алисы) — такие фреймы не должны попадать в трекер.
+    """
+    if _has_injected(state):
+        return None
     playable = _current_playable(state)
     if playable is None:
         return None
@@ -62,14 +77,14 @@ def build_snapshot(state: Any, *, now_epoch: float | None = None) -> PlayableSna
 
     player_state = state.player_state
     status = player_state.status
-    progress = ynison_utils.get_current_progress_ms(status)
+    now = now_epoch if now_epoch is not None else time.time()
+    progress = ynison_utils.get_current_progress_ms(status, now_ms=int(now * 1000))
     device_title, _device_type = _active_device_title(state)
 
     track_id = str(getattr(playable, "playable_id", ""))
     album_id = getattr(playable, "album_id_optional", None)
     action_id = getattr(playable, "playback_action_id_optional", None)
 
-    now = now_epoch if now_epoch is not None else time.time()
     # Ключ проигрывания: action_id самый надёжный; иначе — track + момент старта.
     start = now - progress / 1000.0
     key = action_id or f"{track_id}:{int(start)}"

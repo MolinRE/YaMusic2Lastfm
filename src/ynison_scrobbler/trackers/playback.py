@@ -51,6 +51,7 @@ class Scrobble:
 class _Active:
     snapshot: PlayableSnapshot
     listened_ms: int = 0
+    last_progress_ms: int = 0
     started_at: float = 0.0
     now_playing_sent: bool = False
     scrobbled: bool = False
@@ -118,8 +119,23 @@ class PlaybackTracker:
         """Скормить новый снимок, вернуть события для отправки."""
         events: list[NowPlaying | Scrobble] = []
 
+        # Скробблинг приостановлен (/pause) — ничего не отслеживаем.
+        if not self._enabled:
+            self._active = None
+            return events
+
         # Смена трека -> финализируем предыдущий.
         if self._active is not None and self._active.snapshot.key != snap.key:
+            events.extend(self._finalize(self._active))
+            self._active = None
+
+        # Тот же ключ, но прогресс сбросился к началу — повтор трека (repeat-one),
+        # при котором action_id не меняется. Финализируем и начинаем заново.
+        if (
+            self._active is not None
+            and snap.progress_ms + 5_000 < self._active.last_progress_ms
+            and snap.progress_ms < 10_000
+        ):
             events.extend(self._finalize(self._active))
             self._active = None
 
@@ -133,6 +149,7 @@ class PlaybackTracker:
 
         active = self._active
         active.snapshot = snap  # обновляем статус/прогресс
+        active.last_progress_ms = snap.progress_ms
         active.listened_ms = max(active.listened_ms, snap.progress_ms)
 
         # Now Playing — один раз на проигрывание, когда реально играет.

@@ -70,26 +70,28 @@ async def _auth_lastfm() -> int:
     return 0
 
 
-async def _probe() -> int:
-    from yandex_music.ynison import YnisonClient
+async def _probe(*, listen: int = 0, raw: bool = False, resolve_meta: bool = True) -> int:
+    from .yandex.auth import TokenManager, YandexAuthError
+    from .yandex.probe import run_probe
 
     settings = load_settings()
     store = SecretStore(settings.yandex_session_file)
-    from .yandex.auth import TokenManager
+    try:
+        token = await TokenManager(settings, store).ensure_valid()
+    except YandexAuthError as exc:
+        print(f"Нет валидной сессии Яндекса: {exc}", file=sys.stderr)
+        print("Сначала выполни: ynison-scrobbler auth-yandex", file=sys.stderr)
+        return 1
 
-    token = await TokenManager(settings, store).ensure_valid()
-    print("Подключаюсь к Ynison, жду первое состояние…")
-
-    with YnisonClient(token).session() as client:
-        device = client.active_device
-        track = client.current_playable
-        status = client.state.player_state.status
-        print(f"Устройство : {device.info.title if device else '(нет активного)'}")
-        print(f"Трек       : {track.title if track else '-'}")
-        print(f"Пауза      : {status.paused}")
-        print(f"Прогресс   : {status.progress_ms}/{status.duration_ms} мс")
-        print("\nТеперь включи что-нибудь на Станции и запусти снова, чтобы проверить.")
-    return 0
+    print("Подключаюсь к Ynison…")
+    # run_probe синхронный (блокирует поток) — уводим в отдельный поток.
+    return await asyncio.to_thread(
+        run_probe,
+        token,
+        listen_seconds=listen,
+        raw=raw,
+        resolve_meta=resolve_meta,
+    )
 
 
 async def _run() -> int:
@@ -125,6 +127,23 @@ def main(argv: list[str] | None = None) -> int:
         choices=["auth-yandex", "auth-lastfm", "probe", "run", "status"],
         help="команда",
     )
+    parser.add_argument(
+        "--listen",
+        type=int,
+        default=0,
+        metavar="SECONDS",
+        help="probe: слушать поток Ynison указанное число секунд (0 — один снимок)",
+    )
+    parser.add_argument(
+        "--raw",
+        action="store_true",
+        help="probe: печатать сырой JSON состояния",
+    )
+    parser.add_argument(
+        "--no-meta",
+        action="store_true",
+        help="probe: не резолвить исполнителя через REST (только данные Ynison)",
+    )
     args = parser.parse_args(argv)
 
     setup_logging(load_settings().log_level)
@@ -134,7 +153,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "auth-lastfm":
         return asyncio.run(_auth_lastfm())
     if args.command == "probe":
-        return asyncio.run(_probe())
+        return asyncio.run(
+            _probe(listen=args.listen, raw=args.raw, resolve_meta=not args.no_meta)
+        )
     if args.command == "run":
         return asyncio.run(_run())
     return _status()

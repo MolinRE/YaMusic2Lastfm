@@ -73,6 +73,23 @@ ynison-scrobbler run           # демон
 ynison-scrobbler status        # краткий статус по локальным данным
 ```
 
+### Диагностика Ynison (`probe`)
+
+`probe` показывает активное устройство, список всех устройств (в т.ч. `SMART_SPEAKER`),
+текущий трек с исполнителем (резолвится через REST API) и позицию воспроизведения:
+
+```bash
+ynison-scrobbler probe              # один снимок состояния
+ynison-scrobbler probe --listen 60  # слушать поток 60 секунд (видно смены треков/пауз)
+ynison-scrobbler probe --raw        # сырой JSON состояния
+ynison-scrobbler probe --no-meta    # без REST-резолва исполнителя
+```
+
+`probe` использует собственный `device_id`, поэтому не вытесняет работающий демон.
+
+> На сервере без доступа к Last.fm/Telegram (или локально) `probe` всё равно работает —
+> он ходит только в Яндекс.
+
 ## Разработка
 
 ```bash

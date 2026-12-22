@@ -188,6 +188,7 @@ class TrackResolver:
             "artist": artists or "Unknown",
             "title": track.get("title", ""),
             "album": (track.get("albums") or [{}])[0].get("title"),
-            "duration_ms": track.get("duration_ms"),
+            # REST API Яндекса отдаёт durationMs (camelCase); duration_ms — на всякий случай.
+            "duration_ms": track.get("durationMs", track.get("duration_ms")),
         }
         return self._remember(key, meta)
