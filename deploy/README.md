@@ -15,10 +15,10 @@ cd /root/apps/ya-music-2-lastfm && git pull
 
 ```bash
 cd /root/apps/ya-music-2-lastfm
-cp .env.example .env
-chmod 600 .env
-nanovim .env   # LASTFM_API_KEY, LASTFM_API_SECRET, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
+./deploy/set-secrets.sh   # ввод без эха: LASTFM_API_KEY, LASTFM_API_SECRET, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
 ```
+
+Скрипт пишет значения в `.env` (права 600), не печатая их и не оставляя в истории shell.
 
 В `.env` на сервере пути должны указывать в том:
 
