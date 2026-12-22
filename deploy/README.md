@@ -43,9 +43,7 @@ docker run --rm -it --env-file .env -v "$PWD/data:/data" \
 Нужен доступ к `www.last.fm` в браузере (при блокировке — VPN).
 
 ```bash
-docker run --rm -it --env-file .env -v "$PWD/data:/data" \
-  -e YANDEX_SESSION_FILE=/data/yandex_session.json \
-  ynison-scrobbler:latest auth-lastfm
+./deploy/auth-lastfm.sh
 ```
 
 Команда печатает ссылку, ждёт нажатия Enter и кладёт `session_key` в
