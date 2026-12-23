@@ -1,9 +1,21 @@
 #!/bin/sh
 # Интерактивная запись секретов в .env (ввод не эхоится и не попадает в историю).
-# Запускается владельцем в своём терминале:  ./deploy/set-secrets.sh
+# Запускается владельцем в своём терминале:
+#   на сервере:      cd /root/apps/ya-music-2-lastfm && ./set-secrets.sh
+#   в репозитории:   ./deploy/set-secrets.sh
 set -e
 
-cd "$(dirname "$0")/.."
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ -n "$APP_DIR" ]; then
+    cd "$APP_DIR"
+elif [ -f "$SCRIPT_DIR/.env.example" ]; then
+    cd "$SCRIPT_DIR"                 # лежит прямо в папке приложения (сервер)
+elif [ -f "$SCRIPT_DIR/../.env.example" ]; then
+    cd "$SCRIPT_DIR/.."              # лежит в deploy/ внутри репозитория
+else
+    cd "${APP_DIR:-/root/apps/ya-music-2-lastfm}"
+fi
+
 ENV_FILE=.env
 
 if [ ! -f "$ENV_FILE" ]; then

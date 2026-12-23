@@ -102,18 +102,21 @@ ynison-scrobbler probe --no-meta    # без REST-резолва исполни�
 > На сервере без доступа к Last.fm/Telegram (или локально) `probe` всё равно работает —
 > он ходит только в Яндекс.
 
+## Деплой (CI/CD)
+
+Каждый **push в `main`** автоматически собирает образ в GitHub Actions, публикует
+в GHCR (`ghcr.io/molinre/yamusic2lastfm:sha-<short>` + `:latest`) и перезапускает
+контейнер `ynison-scrobbler` на сервере по SSH. На VPS ничего не собирается.
+Подробности и ручные операции — [`deploy/README.md`](deploy/README.md).
+
 ## Полезное на будущее
 
-Демон развёрнут на сервере как Docker-контейнер `ynison-scrobbler`
-(подробности — [`deploy/README.md`](deploy/README.md)).
-
-- **Обновить код на сервере** (пересоберёт образ и перезапустит контейнер):
-  ```bash
-  cd /root/apps/ya-music-2-lastfm && git pull && ./deploy/run.sh
-  ```
+- **Обновить прод** — сделать push в `main` (или Actions → *CI/CD* → *Run workflow*).
+  Прогресс: вкладка **Actions**; при падении контейнера workflow сам откатывает
+  предыдущий образ.
 - **Логи**:
   ```bash
-  docker logs -f ynison-scrobbler
+  docker logs -f --tail 100 ynison-scrobbler
   ```
 - **Диагностика внутри контейнера** (не меняет состояние):
   ```bash
@@ -121,17 +124,25 @@ ynison-scrobbler probe --no-meta    # без REST-резолва исполни�
   docker exec ynison-scrobbler ynison-scrobbler probe           # что играет сейчас (Ynison)
   docker exec ynison-scrobbler ynison-scrobbler status          # наличие сессий/ключей
   ```
-- **Секреты** живут только на сервере: `.env` и `data/yandex_session.json` (права 600; в git/образ не попадают).
-  - Записать/обновить ключи Last.fm и Telegram без эха и истории shell:
+- **Секреты** живут только на сервере в `/root/apps/ya-music-2-lastfm`:
+  `.env` и `data/yandex_session.json` (права 600; в git/образ не попадают).
+  Репозитория на VPS нет — только этот каталог состояния и два скрипта:
+  - записать/обновить ключи Last.fm и Telegram (ввод без эха и истории shell):
     ```bash
-    ./deploy/set-secrets.sh
+    cd /root/apps/ya-music-2-lastfm && ./set-secrets.sh
     ```
-  - Перед первым запуском бота напиши ему `/start` в Telegram, иначе `TELEGRAM_CHAT_ID` даст `chat not found`.
-  - Перевыпустить сессию Яндекса: команда `/reauth` в Telegram-боте (Device Flow в чате) или
-    `ynison-scrobbler auth-yandex` в контейнере.
-  - Переавторизовать Last.fm (если протух `session_key`): `./deploy/auth-lastfm.sh` (интерактивно, на сервере).
-- **Чтение статистики Last.fm через API** (`user.getInfo`, `user.getRecentTracks`) теперь требует
-  активной подписки Last.fm Pro (`error 33`); запись (`track.scrobble`, `track.updateNowPlaying`)
+  - переавторизовать Last.fm (если протух `session_key`):
+    ```bash
+    cd /root/apps/ya-music-2-lastfm && ./auth-lastfm.sh
+    ```
+  - перед первым запуском бота напиши ему `/start` в Telegram, иначе `TELEGRAM_CHAT_ID` даст `chat not found`;
+  - перевыпустить сессию Яндекса — команда `/reauth` в Telegram-боте (Device Flow в чате)
+    или `ynison-scrobbler auth-yandex` в контейнере.
+- **Секреты GitHub Actions** (один раз): `VPS_HOST`, `VPS_SSH_KEY` (приватная часть
+  deploy-ключа); опционально `VPS_USER`, `VPS_APP_DIR`. Docker-токены не нужны —
+  GHCR логинится `GITHUB_TOKEN`'ом из workflow.
+- **Чтение статистики Last.fm через API** (`user.getInfo`, `user.getRecentTracks`) требует
+  подписки Last.fm Pro (`error 33`); запись (`track.scrobble`, `track.updateNowPlaying`)
   работает без Pro и проверяется по логам контейнера.
 
 ## Разработка
