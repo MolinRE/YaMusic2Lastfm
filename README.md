@@ -63,7 +63,8 @@ cp .env.example .env   # заполнить ключи
 ynison-scrobbler run
 ```
 
-Долгоживущий процесс: Docker или systemd (см. `deploy/`).
+Долгоживущий процесс: Docker-контейнер; прод деплоится автоматически через
+GitHub Actions (см. [`deploy/README.md`](deploy/README.md)).
 
 ## Команды Telegram-бота
 

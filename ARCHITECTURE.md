@@ -5,7 +5,8 @@
 устройстве играет музыка — включая **Яндекс Станцию**, т.к. она подключена к той же
 Ynison-сессии аккаунта.
 
-Целевая платформа: домашний сервер / Raspberry Pi (ARM), Linux, systemd или Docker.
+Целевая платформа: Linux VPS, Docker-контейнер. Сборка — GitHub Actions, публикация — GHCR,
+деплой — по SSH на каждый push в `main` (см. `deploy/README.md`).
 
 ---
 
@@ -81,9 +82,13 @@ ynison-scrobbler/
 │   ├── test_tracker.py      # логика порогов 50%/4min, дедуп
 │   ├── test_lastfm_sig.py   # корректность подписи
 │   └── test_config.py
+├── .github/workflows/
+│   └── ci-cd.yml            # test → build/push (GHCR) → deploy по SSH
 └── deploy/
-    ├── systemd/ynison-scrobbler.service
-    └── docker/Dockerfile    # multi-arch (arm64)
+    ├── Dockerfile           # образ для прода (GHCR)
+    ├── README.md            # CI/CD, ручные операции
+    ├── auth-lastfm.sh
+    └── set-secrets.sh
 ```
 
 ---
@@ -201,17 +206,17 @@ scrobbles(
   `client.device_auth()`), токен сохраняется в файл/`.env` c правами 600.
 - `access_token` живёт ограниченно → храним `refresh_token`, обновляем проактивно;
   при `YnisonUnauthorizedError` — refresh или повторный device-flow.
-- Токен и Last.fm ключи — **вне git**, только в `.env`/systemd `EnvironmentFile`.
+- Токен и Last.fm ключи — **вне git**, только в `.env` на сервере (`--env-file`, права 600).
 
 ---
 
-## 8. Устойчивость (24/7 на домашнем сервере)
+## 8. Устойчивость (24/7 на VPS)
 
 - Ynison-клиент сам переподключается; отдельно ловим `YnisonUnauthorizedError`,
   `YnisonDeviceDisplacedError` (значит где-то запущен второй экземпляр с тем же device_id).
 - `device_id` фиксируем (детерминированный) — повторный запуск не плодит устройства.
 - Graceful shutdown: досылаем очередь, закрываем WS.
-- systemd `Restart=always`, `RestartSec=10`.
+- Docker `--restart unless-stopped`; при падении после деплоя CI откатывает предыдущий образ.
 - Health: heartbeat-строка в лог + (опц.) маленький HTTP `/healthz`.
 
 ---
@@ -247,7 +252,7 @@ LOG_LEVEL=info
 4. **Playback tracker**: state machine, пороги, дедуп по action_id. Покрыть юнит-тестами.
 5. **Last.fm client**: подпись, now-playing, scrobble, очередь+ретраи (с тестами подписи).
 6. **SQLite** + восстановление состояния после рестарта.
-7. **Deploy**: Docker multi-arch (arm64) + systemd unit; README по настройке на Pi.
+7. **Deploy**: GitHub Actions → GHCR → SSH-деплой на VPS на каждый push в `main`.
 8. **Наблюдаемость**: структурные логи, метрики (кол-во скробблов/ошибок).
 
 ---
