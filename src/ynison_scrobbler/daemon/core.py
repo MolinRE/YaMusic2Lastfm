@@ -21,6 +21,7 @@ from ..config import Settings
 from ..lastfm.client import LastfmClient, LastfmError
 from ..secrets import SecretStore
 from ..telegram.bot import BotService
+from ..trackers.corrections import CorrectionsStore
 from ..trackers.history import HistoryTracker
 from ..trackers.ledger import ScrobbleLedger
 from ..trackers.playback import NowPlaying, PlaybackTracker, Scrobble
@@ -61,6 +62,8 @@ class ScrobblerDaemon:
         self.history_tracker = HistoryTracker(settings)
         self.ledger = ScrobbleLedger(path=settings.db_path.with_suffix(".ledger.json"))
         self.ledger.load()
+        self.corrections = CorrectionsStore(settings.corrections_path)
+        self.corrections.load()
         self._history_primed = False
         # Длительности треков для history-трекера (track_id:album_id -> ms).
         self._history_durations: dict[tuple[str, str], int | None] = {}
@@ -94,6 +97,7 @@ class ScrobblerDaemon:
             reauth_handler=self._reauth_via_bot,
             on_pause=self._pause_scrobbling,
             on_resume=self._resume_scrobbling,
+            corrections=self.corrections,
         )
         try:
             await bot.start()
@@ -135,6 +139,7 @@ class ScrobblerDaemon:
             lines.append("Сессия Яндекса: только access-токен, refresh отсутствует.")
         if not self.lastfm.session_key:
             lines.append("⚠️ Last.fm session key не задан — скробблинг не заработает.")
+        lines.append(f"Словарь правок: {len(self.corrections)} правил(о/а).")
         return "\n".join(lines)
 
     # ── переавторизация через бота ─────────────────────────────────────────
@@ -174,12 +179,30 @@ class ScrobblerDaemon:
             finally:
                 self._events_queue.task_done()
 
+    def _apply_corrections(self, meta: dict) -> tuple[str, str, str | None]:
+        """Применить словарь правок к метаданным из Яндекса."""
+        artist = meta["artist"]
+        title = meta["title"]
+        album = meta.get("album")
+        rule = self.corrections.find(title, artist, album)
+        if rule is None:
+            return artist, title, album
+        new_artist = rule.new_artist or artist
+        new_title = rule.new_title or title
+        new_album = rule.new_album or album
+        log.info(
+            "Правка метаданных #%d: %s — %s -> %s — %s",
+            rule.id, artist, title, new_artist, new_title,
+        )
+        return new_artist, new_title, new_album
+
     async def _handle_events(self, events: list[NowPlaying | Scrobble]) -> None:
         for event in events:
             meta = await self.resolver.resolve(event.track_id, event.album_id)
             if meta is None:
                 log.warning("Не удалось резолвить метаданные для %s", event.track_id)
                 continue
+            artist, title, album = self._apply_corrections(meta)
             try:
                 if isinstance(event, NowPlaying):
                     now = time.monotonic()
@@ -188,27 +211,27 @@ class ScrobblerDaemon:
                         continue  # тот же трек уже анонсирован (другой путь/повтор фрейма)
                     self._now_playing_at[event.track_id] = now
                     await self.lastfm.update_now_playing(
-                        meta["artist"], meta["title"], meta.get("album"), _dur_sec(event.duration_ms)
+                        artist, title, album, _dur_sec(event.duration_ms)
                     )
-                    log.info("Now Playing: %s — %s", meta["artist"], meta["title"])
+                    log.info("Now Playing: %s — %s", artist, title)
                 elif isinstance(event, Scrobble):
                     if self.ledger.is_duplicate(event.track_id, event.started_at, event.source):
                         log.info(
                             "Пропуск дубля скроббла: %s — %s @ %s",
-                            meta["artist"], meta["title"], event.started_at,
+                            artist, title, event.started_at,
                         )
                         continue
                     # Помечаем до отправки: событие от другого источника не должно
                     # превратиться в дубль, даже если Last.fm временно недоступен.
                     self.ledger.remember(event.track_id, event.started_at, event.source)
                     await self.lastfm.scrobble(
-                        meta["artist"],
-                        meta["title"],
+                        artist,
+                        title,
                         event.started_at,
-                        meta.get("album"),
+                        album,
                         _dur_sec(event.duration_ms),
                     )
-                    log.info("Scrobble: %s — %s @ %s", meta["artist"], meta["title"], event.started_at)
+                    log.info("Scrobble: %s — %s @ %s", artist, title, event.started_at)
             except LastfmError as exc:
                 if exc.code in _LASTFM_ALERT_CODES:
                     await self._notify_error(

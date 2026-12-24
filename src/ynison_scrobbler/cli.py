@@ -5,6 +5,7 @@
   ynison-scrobbler probe         — показать, что сейчас играет (проверка Ynison)
   ynison-scrobbler run           — запустить демон
   ynison-scrobbler status        — краткий статус по локальным данным
+  ynison-scrobbler corrections   — показать словарь правок метаданных
 """
 
 from __future__ import annotations
@@ -154,6 +155,23 @@ async def _run() -> int:
     return 0
 
 
+def _corrections() -> int:
+    """Показать словарь правок метаданных."""
+    from .trackers.corrections import CorrectionsStore
+
+    settings = load_settings()
+    store = CorrectionsStore(settings.corrections_path)
+    store.load()
+    rules = store.rules()
+    if not rules:
+        print(f"Словарь правок пуст ({settings.corrections_path}).")
+        return 0
+    print(f"Словарь правок ({len(rules)}): {settings.corrections_path}")
+    for rule in rules:
+        print(f"  {rule.describe()}")
+    return 0
+
+
 def _status() -> int:
     settings = load_settings()
     store = SecretStore(settings.yandex_session_file)
@@ -171,7 +189,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ynison-scrobbler")
     parser.add_argument(
         "command",
-        choices=["auth-yandex", "auth-lastfm", "probe", "probe-history", "run", "status"],
+        choices=[
+            "auth-yandex", "auth-lastfm", "probe", "probe-history", "run", "status", "corrections",
+        ],
         help="команда",
     )
     parser.add_argument(
@@ -207,6 +227,8 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_probe_history())
     if args.command == "run":
         return asyncio.run(_run())
+    if args.command == "corrections":
+        return _corrections()
     return _status()
 
 

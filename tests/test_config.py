@@ -26,3 +26,5 @@ def test_loads_example_env_file_with_blank_values() -> None:
     assert settings.telegram_chat_id is None
     assert settings.lastfm_api_key == ""
     assert settings.use_history_fallback is True
+    assert settings.corrections_file is None
+    assert settings.corrections_path == settings.db_path.with_suffix(".corrections.json")

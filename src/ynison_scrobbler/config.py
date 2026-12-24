@@ -36,6 +36,9 @@ class Settings(BaseSettings):
 
     # Behavior -------------------------------------------------------------
     db_path: Path = Path("data/state.db")
+    # Словарь правок метаданных (title/artist/album) перед отправкой в Last.fm.
+    # None -> рядом с db_path: state.corrections.json.
+    corrections_file: Path | None = None
 
     min_listen_ms: int = 30_000
     scrobble_percent: int = 50
@@ -75,12 +78,26 @@ class Settings(BaseSettings):
             return None
         return value
 
+    @field_validator("corrections_file", mode="before")
+    @classmethod
+    def _empty_corrections_to_none(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
     @field_validator("scrobble_percent")
     @classmethod
     def _check_percent(cls, value: int) -> int:
         if not 1 <= value <= 100:
             raise ValueError("SCROBBLE_PERCENT must be within 1..100")
         return value
+
+    @property
+    def corrections_path(self) -> Path:
+        """Путь к файлу словаря правок."""
+        if self.corrections_file is not None:
+            return self.corrections_file
+        return self.db_path.with_suffix(".corrections.json")
 
     def device_allowed(self, device_title: str) -> bool:
         """Разрешено ли скробблить с этого устройства."""
