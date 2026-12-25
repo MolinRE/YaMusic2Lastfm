@@ -50,7 +50,7 @@ class Settings(BaseSettings):
 
     # History fallback (для Станции/Алисы, которых нет в Ynison) ------------
     use_history_fallback: bool = True
-    history_poll_interval_sec: int = 15
+    history_poll_interval_sec: int = 45
     history_context_count: int = 50
     history_track_count: int = 10
     # Потолок паузы между опросами истории при 429/ошибках (секунды).

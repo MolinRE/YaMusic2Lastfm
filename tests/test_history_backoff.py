@@ -20,7 +20,7 @@ def make_daemon(tmp_path: Path, **overrides) -> ScrobblerDaemon:
         lastfm_api_secret="s",
         db_path=tmp_path / "state.db",
         yandex_session_file=tmp_path / "session.json",
-        history_poll_interval_sec=15,
+        history_poll_interval_sec=45,
         history_backoff_max_sec=300,
     )
     base.update(overrides)
@@ -57,21 +57,21 @@ async def test_429_backoff_grows_and_respects_retry_after(tmp_path: Path) -> Non
 
     daemon.history_fetcher.fetch = fail_429  # type: ignore[method-assign]
 
-    # База 15 -> 30 -> 60 -> ... до потолка 300.
-    assert await daemon._history_poll_once() == 30.0
-    daemon._history_delay_sec = 30.0
-    assert await daemon._history_poll_once() == 60.0
+    # База 45 -> 90 -> 180 -> ... до потолка 300.
+    assert await daemon._history_poll_once() == 90.0
+    daemon._history_delay_sec = 90.0
+    assert await daemon._history_poll_once() == 180.0
     daemon._history_delay_sec = 200.0
     assert await daemon._history_poll_once() == 300.0
 
     # Retry-After больше расчётной паузы — берём его (но не выше потолка).
-    daemon._history_delay_sec = 15.0
+    daemon._history_delay_sec = 45.0
     daemon.history_fetcher.fetch = fail_429_retry  # type: ignore[method-assign]
     assert await daemon._history_poll_once() == 90.0
     daemon.history_fetcher.fetch = lambda **_: (_ for _ in ()).throw(
         HistoryFetchError(429, "x", retry_after=10_000.0)
     )  # type: ignore[method-assign]
-    daemon._history_delay_sec = 15.0
+    daemon._history_delay_sec = 45.0
     assert await daemon._history_poll_once() == 300.0
 
 
@@ -82,7 +82,7 @@ async def test_non_429_error_soft_backoff(tmp_path: Path) -> None:
         raise HistoryFetchError(500, "oops")
 
     daemon.history_fetcher.fetch = fail_500  # type: ignore[method-assign]
-    assert await daemon._history_poll_once() == 30.0
+    assert await daemon._history_poll_once() == 90.0
     daemon._history_delay_sec = 100.0
     assert await daemon._history_poll_once() == 120.0  # мягкий потолок
 
@@ -111,7 +111,7 @@ async def test_success_resets_delay_and_resolves_only_fresh(tmp_path: Path) -> N
     daemon.resolver.resolve = fake_resolve  # type: ignore[method-assign]
 
     delay = await daemon._history_poll_once()
-    assert delay == 15.0
+    assert delay == 45.0
     # Резолвим только самое свежее событие на контекст, старое не трогаем.
     assert resolved == ["new"]
 
