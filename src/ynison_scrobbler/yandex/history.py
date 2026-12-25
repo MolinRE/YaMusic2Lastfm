@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import datetime
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -33,6 +34,10 @@ log = get_logger(__name__)
 API_BASE = "https://api.music.yandex.net"
 _CONTEXTS_PATH = "/users/{uid}/contexts"
 _ACCOUNT_STATUS_PATH = "/account/status"
+
+# Паузы перед быстрым повтором запроса, если Яндекс ответил 429
+# (кратковременный «Concurrency limit exceeded» обычно проходит за секунды).
+_RATE_LIMIT_RETRY_DELAYS: tuple[float, ...] = (1.0, 2.5)
 
 
 class HistoryFetchError(Exception):
@@ -183,6 +188,9 @@ class HistoryFetcher:
     async def fetch(self, *, context_count: int = 50, track_count: int = 10) -> list[HistoryEvent]:
         """Вернуть свежие прослушивания (свежие первыми).
 
+        При HTTP 429 делает пару быстрых повторов с короткими паузами: такие
+        отказы Яндекса часто мимолётны и проходят сами через секунды.
+
         Raises:
             HistoryFetchError: HTTP-ошибка или некорректный ответ.
         """
@@ -191,12 +199,19 @@ class HistoryFetcher:
             raise HistoryFetchError(401, "нет токена Яндекса")
         uid = await self.get_uid()
         http = await self._http()
-        async with yandex_request_slot():
-            resp = await http.get(
-                f"{API_BASE}{_CONTEXTS_PATH.format(uid=uid)}",
-                params={"contextCount": context_count, "trackCount": track_count},
-                headers=headers,
-            )
+        url = f"{API_BASE}{_CONTEXTS_PATH.format(uid=uid)}"
+        params = {"contextCount": context_count, "trackCount": track_count}
+
+        for attempt in range(len(_RATE_LIMIT_RETRY_DELAYS) + 1):
+            # Слот троттла держим только на время запроса, не на паузу между попытками.
+            async with yandex_request_slot():
+                resp = await http.get(url, params=params, headers=headers)
+            if resp.status_code != 429 or attempt == len(_RATE_LIMIT_RETRY_DELAYS):
+                break
+            delay = _RATE_LIMIT_RETRY_DELAYS[attempt]
+            log.info("История: HTTP 429, быстрый повтор через %.1f с", delay)
+            await asyncio.sleep(delay)
+
         if resp.status_code != 200:
             raise HistoryFetchError(
                 resp.status_code,
