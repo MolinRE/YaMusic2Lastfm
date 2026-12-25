@@ -59,6 +59,15 @@ class HistoryTracker:
     def _threshold(self, duration_ms: int | None) -> int:
         return effective_threshold_ms(duration_ms or 0, self.settings)
 
+    def latest_per_context(self, events: list[HistoryEvent]) -> list[HistoryEvent]:
+        """Самое свежее событие на каждый контекст (свежие первыми)."""
+        fresh: dict[tuple[str, str, str], HistoryEvent] = {}
+        for event in events:
+            key = self._ctx_key(event)
+            if key not in fresh or event.recorded_at > fresh[key].recorded_at:
+                fresh[key] = event
+        return sorted(fresh.values(), key=lambda event: event.recorded_at, reverse=True)
+
     # ── стартовый снапшот ───────────────────────────────────────────────────
     def prime(
         self,
@@ -103,11 +112,7 @@ class HistoryTracker:
             return []
 
         # Самое свежее событие на каждый контекст.
-        fresh: dict[tuple[str, str, str], HistoryEvent] = {}
-        for event in events:
-            key = self._ctx_key(event)
-            if key not in fresh or event.recorded_at > fresh[key].recorded_at:
-                fresh[key] = event
+        fresh = {self._ctx_key(event): event for event in self.latest_per_context(events)}
 
         out: list[Scrobble] = []
         for ctx_key, event in fresh.items():

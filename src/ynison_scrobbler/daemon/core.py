@@ -33,6 +33,12 @@ from ..yandex.ynison_bridge import build_snapshot
 
 log = get_logger(__name__)
 
+# Сколько треков максимум резолвим через REST API за один опрос истории:
+# нужны только самые свежие события на контекст, остальное догрузится позже.
+_HISTORY_RESOLVE_BUDGET = 5
+# Потолок мягкого backoff при обычных (не 429) ошибках истории, секунды.
+_HISTORY_SOFT_BACKOFF_MAX_SEC = 120.0
+
 # Коды ошибок Last.fm, о которых стоит сообщать в Telegram.
 _LASTFM_ALERT_CODES = {
     4: "Неверная подпись запроса (проверь LASTFM_API_SECRET)",
@@ -65,6 +71,8 @@ class ScrobblerDaemon:
         self.corrections = CorrectionsStore(settings.corrections_path)
         self.corrections.load()
         self._history_primed = False
+        # Текущая пауза между опросами истории (растёт при 429/ошибках).
+        self._history_delay_sec = float(settings.history_poll_interval_sec)
         # Длительности треков для history-трекера (track_id:album_id -> ms).
         self._history_durations: dict[tuple[str, str], int | None] = {}
         # Трек -> монотонное время последнего Now Playing (антидубль между путями).
@@ -422,15 +430,31 @@ class ScrobblerDaemon:
 
         Умные колонки не участвуют в Ynison-сессии, но их прослушивания видны
         здесь с точными таймстемпами старта.
+
+        При 429 от Яндекса интервал опроса растёт (экспоненциально, с учётом
+        Retry-After, но не выше ``history_backoff_max_sec``); после успешного
+        опроса возвращается к базовому. На паузе (/pause) история не опрашивается.
         """
-        interval = self.settings.history_poll_interval_sec
+        base = float(self.settings.history_poll_interval_sec)
         while not self._stop.is_set():
-            await self._history_poll_once()
+            if not self.tracker.enabled or not self.history_tracker.enabled:
+                # /pause — не тратим лимиты Яндекса впустую.
+                self._history_delay_sec = base
+                await self._wait_interval(base)
+                continue
 
-            with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(self._stop.wait(), timeout=interval)
+            next_delay = await self._history_poll_once()
+            self._history_delay_sec = next_delay
+            await self._wait_interval(next_delay)
 
-    async def _history_poll_once(self) -> None:
+    async def _wait_interval(self, seconds: float) -> None:
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(self._stop.wait(), timeout=seconds)
+
+    async def _history_poll_once(self) -> float:
+        """Один опрос истории. Возвращает паузу (сек) до следующего опроса."""
+        base = float(self.settings.history_poll_interval_sec)
+        max_delay = float(self.settings.history_backoff_max_sec)
         try:
             events = await self.history_fetcher.fetch(
                 context_count=self.settings.history_context_count,
@@ -445,19 +469,25 @@ class ScrobblerDaemon:
                     "Выполни /reauth в этом чате.",
                     cooldown_sec=0.0,
                 )
-            else:
-                await self._notify_error(
-                    "history-fetch",
-                    f"⚠️ Не удалось получить историю прослушиваний: {exc}",
-                )
-            return
+                return base
+            await self._notify_error(
+                "history-fetch",
+                f"⚠️ Не удалось получить историю прослушиваний: {exc}",
+            )
+            if exc.status_code == 429:
+                delay = min(max(self._history_delay_sec, base) * 2.0, max_delay)
+                if exc.retry_after is not None:
+                    delay = min(max(delay, exc.retry_after), max_delay)
+                log.info("История: 429 — следующий опрос через %.0f с", delay)
+                return delay
+            return min(max(self._history_delay_sec, base) * 2.0, _HISTORY_SOFT_BACKOFF_MAX_SEC)
         except Exception as exc:
             log.exception("Ошибка опроса истории: %s", exc)
             await self._notify_error(
                 "history-fetch",
                 f"⚠️ Ошибка опроса истории: {type(exc).__name__}: {exc}",
             )
-            return
+            return min(max(self._history_delay_sec, base) * 2.0, _HISTORY_SOFT_BACKOFF_MAX_SEC)
 
         self._last_signal_at = time.monotonic()
         self._idle_notified = False
@@ -468,15 +498,17 @@ class ScrobblerDaemon:
             self.history_tracker.prime(events, lambda tid, aid: self._history_durations.get((tid, aid or "")))
             self._history_primed = True
             log.info("История: стартовый снапшот (%d событий) — старые не скробблим", len(events))
-            return
+            return base
 
         if not events:
-            return
+            return base
 
-        # Длительности нужны трекеру синхронно. Резолвим только свежие треки
-        # (старше суток для скробблинга неактуальны) и кэшируем результат.
+        # Длительности нужны трекеру синхронно, а использует трекер только
+        # самое свежее событие на контекст. Резолвим именно их (свежие первыми),
+        # не более бюджета за опрос — чтобы не устраивать шквал запросов в REST.
         now = time.time()
-        for event in events:
+        budget = _HISTORY_RESOLVE_BUDGET
+        for event in self.history_tracker.latest_per_context(events):
             key = (event.track_id, event.album_id or "")
             if key in self._history_durations:
                 continue
@@ -485,6 +517,9 @@ class ScrobblerDaemon:
                 continue
             meta = self.resolver.get_cached(event.track_id, event.album_id)
             if meta is None:
+                if budget <= 0:
+                    continue  # догрузим на следующих опросах
+                budget -= 1
                 meta = await self.resolver.resolve(event.track_id, event.album_id)
             duration = (meta or {}).get("duration_ms")
             if duration:
@@ -498,6 +533,7 @@ class ScrobblerDaemon:
         )
         if out:
             self._schedule_events(out)
+        return base
 
     async def _tick_loop(self) -> None:
         """Периодически проверяет порог скробблинга у Ynison-трекера.

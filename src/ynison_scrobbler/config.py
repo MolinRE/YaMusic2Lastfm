@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     history_poll_interval_sec: int = 15
     history_context_count: int = 50
     history_track_count: int = 10
+    # Потолок паузы между опросами истории при 429/ошибках (секунды).
+    history_backoff_max_sec: int = 300
 
     # Защита от дублей: выключать нативный скробблинг Яндекс.Музыки в Last.fm
     # (флаг lastFmScrobblingEnabled в /account/settings), иначе Яндекс шлёт

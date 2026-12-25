@@ -16,6 +16,7 @@ import httpx
 from ..config import Settings
 from ..secrets import Secrets, SecretStore
 from ..util.logging import get_logger
+from .throttle import yandex_request_slot
 
 __all__ = [
     "TokenManager",
@@ -178,11 +179,12 @@ class TrackResolver:
         if not token:
             return None
         async with httpx.AsyncClient(timeout=20.0) as client:
-            resp = await client.get(
-                "https://api.music.yandex.net/tracks",
-                params={"track-ids": track_id if album_id is None else f"{track_id}:{album_id}"},
-                headers={"Authorization": f"OAuth {token}"},
-            )
+            async with yandex_request_slot():
+                resp = await client.get(
+                    "https://api.music.yandex.net/tracks",
+                    params={"track-ids": track_id if album_id is None else f"{track_id}:{album_id}"},
+                    headers={"Authorization": f"OAuth {token}"},
+                )
         if resp.status_code != 200:
             log.warning("resolve %s:%s -> HTTP %s", track_id, album_id, resp.status_code)
             return None

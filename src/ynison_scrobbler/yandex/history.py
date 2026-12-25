@@ -26,6 +26,7 @@ from dataclasses import dataclass
 import httpx
 
 from ..util.logging import get_logger
+from .throttle import yandex_request_slot
 
 log = get_logger(__name__)
 
@@ -37,11 +38,25 @@ _ACCOUNT_STATUS_PATH = "/account/status"
 class HistoryFetchError(Exception):
     """Не удалось получить историю (HTTP-ошибка или кривой ответ)."""
 
-    def __init__(self, status_code: int, message: str = "") -> None:
+    def __init__(
+        self, status_code: int, message: str = "", *, retry_after: float | None = None
+    ) -> None:
         text = f"HTTP {status_code}" + (f": {message}" if message else "")
         super().__init__(text)
         self.status_code = status_code
         self.message = message
+        self.retry_after = retry_after
+
+
+def parse_retry_after(value: object) -> float | None:
+    """Retry-After в секундах (число); прочие форматы игнорируем."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        seconds = float(value.strip())
+    except ValueError:
+        return None
+    return seconds if seconds > 0 else None
 
 
 @dataclass(frozen=True)
@@ -154,7 +169,8 @@ class HistoryFetcher:
         if headers is None:
             raise HistoryFetchError(401, "нет токена Яндекса")
         http = await self._http()
-        resp = await http.get(f"{API_BASE}{_ACCOUNT_STATUS_PATH}", headers=headers)
+        async with yandex_request_slot():
+            resp = await http.get(f"{API_BASE}{_ACCOUNT_STATUS_PATH}", headers=headers)
         if resp.status_code != 200:
             raise HistoryFetchError(resp.status_code, resp.text[:200])
         try:
@@ -175,13 +191,18 @@ class HistoryFetcher:
             raise HistoryFetchError(401, "нет токена Яндекса")
         uid = await self.get_uid()
         http = await self._http()
-        resp = await http.get(
-            f"{API_BASE}{_CONTEXTS_PATH.format(uid=uid)}",
-            params={"contextCount": context_count, "trackCount": track_count},
-            headers=headers,
-        )
+        async with yandex_request_slot():
+            resp = await http.get(
+                f"{API_BASE}{_CONTEXTS_PATH.format(uid=uid)}",
+                params={"contextCount": context_count, "trackCount": track_count},
+                headers=headers,
+            )
         if resp.status_code != 200:
-            raise HistoryFetchError(resp.status_code, resp.text[:200])
+            raise HistoryFetchError(
+                resp.status_code,
+                resp.text[:200],
+                retry_after=parse_retry_after(resp.headers.get("Retry-After")),
+            )
         try:
             return parse_contexts(resp.json())
         except ValueError as exc:

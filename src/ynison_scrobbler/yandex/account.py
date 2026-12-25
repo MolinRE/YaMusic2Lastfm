@@ -13,6 +13,7 @@ from collections.abc import Callable
 import httpx
 
 from ..util.logging import get_logger
+from .throttle import yandex_request_slot
 
 log = get_logger(__name__)
 
@@ -60,7 +61,8 @@ class YandexAccountSettings:
 
     async def get_settings(self) -> dict:
         http = await self._http()
-        resp = await http.get(f"{API_BASE}{_SETTINGS_PATH}", headers=self._headers())
+        async with yandex_request_slot():
+            resp = await http.get(f"{API_BASE}{_SETTINGS_PATH}", headers=self._headers())
         if resp.status_code != 200:
             raise AccountSettingsError(resp.status_code, resp.text[:200])
         try:
@@ -75,11 +77,12 @@ class YandexAccountSettings:
 
     async def set_native_scrobbling(self, enabled: bool) -> None:
         http = await self._http()
-        resp = await http.post(
-            f"{API_BASE}{_SETTINGS_PATH}",
-            data={"lastFmScrobblingEnabled": "true" if enabled else "false"},
-            headers=self._headers(),
-        )
+        async with yandex_request_slot():
+            resp = await http.post(
+                f"{API_BASE}{_SETTINGS_PATH}",
+                data={"lastFmScrobblingEnabled": "true" if enabled else "false"},
+                headers=self._headers(),
+            )
         if resp.status_code != 200:
             raise AccountSettingsError(resp.status_code, resp.text[:200])
         log.info("Нативный скробблинг Яндекса (lastFmScrobblingEnabled) -> %s", enabled)
